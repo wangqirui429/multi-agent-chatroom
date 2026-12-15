@@ -89,6 +89,7 @@ export const AGENTS: Record<AgentId, AgentMeta> = {
 export interface ModelOption {
   value: string;
   label: string;
+  group?: string;
 }
 
 export interface AgentModelCatalog {

@@ -284,11 +284,23 @@ function populateModelSelect(selectEl, cfg, agentId) {
   selectEl.appendChild(defaultOpt);
 
   const knownValues = new Set(['']);
+  const groups = new Map();
   for (const item of catalog.options || []) {
     const opt = document.createElement('option');
     opt.value = item.value;
     opt.textContent = item.label;
-    selectEl.appendChild(opt);
+    if (item.group) {
+      let groupEl = groups.get(item.group);
+      if (!groupEl) {
+        groupEl = document.createElement('optgroup');
+        groupEl.label = item.group;
+        groups.set(item.group, groupEl);
+        selectEl.appendChild(groupEl);
+      }
+      groupEl.appendChild(opt);
+    } else {
+      selectEl.appendChild(opt);
+    }
     knownValues.add(item.value);
   }
   if (cfg.model && !knownValues.has(cfg.model)) {

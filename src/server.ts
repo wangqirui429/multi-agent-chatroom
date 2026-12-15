@@ -153,6 +153,23 @@ async function refreshAgyModelsAsync(): Promise<ModelOption[]> {
   return agyModelsCache;
 }
 
+const QODER_CN_MODELS: ReadonlyArray<readonly [string, string]> = [
+  ['qmodel_38max', 'Qwen3.8-Max'],
+  ['qfmodel', 'Qwen3.8-Flash'],
+  ['dmodel', 'DeepSeek-V4-Pro'],
+  ['dfmodel', 'DeepSeek-Flash'],
+  ['gmodel', 'GLM-5.3'],
+  ['gfmodel', 'GLM-5.3-Flash'],
+  ['kmodel_latest', 'Kimi-K3.1-Pro'],
+  ['kmodel', 'Kimi-K2.8-Preview'],
+  ['mmodel', 'MiniMax-M3.1-Flash'],
+  ['fast', 'Fast'],
+  ['ultimate', 'Ultimate'],
+  ['efficient', 'Efficient'],
+  ['smodel', 'Sonus'],
+  ['cmodel', 'Cantus'],
+];
+
 function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
   let agyDefault = 'CLI 默认';
   try {
@@ -198,8 +215,54 @@ function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
   let dshDefault = 'CLI 默认';
   const dshOptions: ModelOption[] = [];
   const dshSeen = new Set<string>();
+  const dshHome = join(homedir(), '.dsh');
+
+  const addDshOption = (value: string, label: string, group: string) => {
+    if (dshSeen.has(value)) return;
+    dshSeen.add(value);
+    dshOptions.push({ value, label, group });
+  };
+
+  for (const [filename, providerId, groupName] of [
+    ['.workbuddy-catalog.json', 'workbuddy', 'WorkBuddy'],
+    ['.workbuddy-ai-catalog.json', 'workbuddy-ai', 'WorkBuddy AI'],
+  ] as const) {
+    try {
+      const wbPath = join(dshHome, filename);
+      if (existsSync(wbPath)) {
+        const parsed = JSON.parse(readFileSync(wbPath, 'utf8')) as {
+          entries?: Record<string, { models?: Array<{ id?: string; name?: string }> }>;
+        };
+        for (const entry of Object.values(parsed.entries ?? {})) {
+          for (const m of entry.models ?? []) {
+            if (!m.id) continue;
+            const display = m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id;
+            addDshOption(`${providerId}:${m.id}`, `${providerId} · ${display}`, groupName);
+          }
+        }
+      }
+    } catch {
+      // Ignore optional WorkBuddy catalog read failures.
+    }
+  }
+
   try {
-    const dshPatchPath = join(homedir(), '.dsh', 'profiles', 'headless', 'cordis.patch.yml');
+    const headlessPkgPath = join(dshHome, 'profiles', 'headless', 'package.json');
+    const qoderEnabled =
+      (existsSync(headlessPkgPath) &&
+        readFileSync(headlessPkgPath, 'utf8').includes('@dmh2002/dsh-connect-qoder')) ||
+      existsSync(join(dshHome, '.qoder-accounts.cn.json'));
+    if (qoderEnabled) {
+      for (const [key, displayName] of QODER_CN_MODELS) {
+        addDshOption(`qoder:${key}`, `qoder · ${displayName} (${key})`, 'Qoder');
+      }
+    }
+  } catch {
+    // Ignore optional Qoder catalog check failures.
+  }
+
+  try {
+    const dshPatchPath = join(dshHome, 'profiles', 'headless', 'cordis.patch.yml');
     if (existsSync(dshPatchPath)) {
       const lines = readFileSync(dshPatchPath, 'utf8').split(/\r?\n/);
       let section = '';
@@ -227,22 +290,14 @@ function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
           }
           const idMatch = line.match(/^\s+-\s+id:\s*'?([A-Za-z0-9._/-]+)'?/);
           if (idMatch) {
-            const val = `${piProvider}:${idMatch[1]}`;
-            if (!dshSeen.has(val)) {
-              dshSeen.add(val);
-              dshOptions.push({ value: val, label: `${piProvider} · ${idMatch[1]}` });
-            }
+            addDshOption(`${piProvider}:${idMatch[1]}`, `${piProvider} · ${idMatch[1]}`, 'Bailian');
           }
           continue;
         }
         if (section === 'dsh-connect-trae') {
           const idMatch = line.match(/^\s+-\s+id:\s*'?([A-Za-z0-9._/-]+)'?/);
           if (idMatch) {
-            const val = `trae:${idMatch[1]}`;
-            if (!dshSeen.has(val)) {
-              dshSeen.add(val);
-              dshOptions.push({ value: val, label: `trae · ${idMatch[1]}` });
-            }
+            addDshOption(`trae:${idMatch[1]}`, `trae · ${idMatch[1]}`, 'Trae');
           }
         }
       }
@@ -257,7 +312,7 @@ function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
   return {
     agy: { defaultLabel: agyDefault, options: agyModelsCache },
     codex: { defaultLabel: codexDefault, options: codexOptions },
-    dsh: { defaultLabel: dshDefault, options: dshOptions.slice(0, 30) },
+    dsh: { defaultLabel: dshDefault, options: dshOptions },
   };
 }
 
@@ -292,6 +347,7 @@ export function createAppServer(options: AppServerOptions = {}): {
   const dbPath = options.dbPath ?? process.env.DB_PATH ?? join(PROJECT_ROOT, 'data', 'chatroom.db');
   const db = new ChatDatabase(dbPath);
   const scheduler = new RoomScheduler(db, options.runner ?? cliAgentRunner);
+  const serverBuildId = computeBuildId();
   if (!options.runner) {
     void refreshAgyModelsAsync();
   }
@@ -306,7 +362,7 @@ export function createAppServer(options: AppServerOptions = {}): {
         const modelCatalog = detectModelCatalog();
         sendJson(res, 200, {
           ok: true,
-          buildId: computeBuildId(),
+          buildId: serverBuildId,
           agents: AGENTS,
           rolePresets: ROLE_PRESETS,
           modelCatalog,
