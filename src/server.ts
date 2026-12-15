@@ -153,6 +153,11 @@ async function refreshAgyModelsAsync(): Promise<ModelOption[]> {
   return agyModelsCache;
 }
 
+const DEEPSEEK_ACCOUNT_MODELS: ReadonlyArray<readonly [string, string]> = [
+  ['deepseek-flash', 'DeepSeek-V4.1-Flash'],
+  ['deepseek-v4-pro', 'DeepSeek-V4-Pro'],
+];
+
 const QODER_CN_MODELS: ReadonlyArray<readonly [string, string]> = [
   ['qmodel_38max', 'Qwen3.8-Max'],
   ['qfmodel', 'Qwen3.8-Flash'],
@@ -222,6 +227,16 @@ function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
     dshSeen.add(value);
     dshOptions.push({ value, label, group });
   };
+
+  if (existsSync(dshHome)) {
+    for (const [modelId, displayName] of DEEPSEEK_ACCOUNT_MODELS) {
+      addDshOption(
+        `deepseek-account:${modelId}`,
+        `deepseek-account · ${displayName} (${modelId})`,
+        'DeepSeek 官方账号',
+      );
+    }
+  }
 
   for (const [filename, providerId, groupName] of [
     ['.workbuddy-catalog.json', 'workbuddy', 'WorkBuddy'],

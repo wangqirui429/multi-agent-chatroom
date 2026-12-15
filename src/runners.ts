@@ -63,6 +63,7 @@ interface SpawnSpec {
   args: string[];
   cwd: string;
   stdinText?: string;
+  windowsVerbatimArguments?: boolean;
 }
 
 function runJsonLinesProcess(
@@ -81,6 +82,7 @@ function runJsonLinesProcess(
       cwd: spec.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
     });
 
     const onAbort = () => {
@@ -163,6 +165,7 @@ function buildCmdSpec(executable: string, args: string[], cwd: string, stdinText
       args: ['/d', '/s', '/c', `"${quoted}"`],
       cwd,
       stdinText,
+      windowsVerbatimArguments: true,
     };
   }
   return { command: executable, args, cwd, stdinText };
@@ -361,19 +364,33 @@ async function runDsh(
   callbacks: RunnerCallbacks,
 ): Promise<RunnerResult> {
   let tempPatchPath: string | null = null;
-  const args = ['--profile', 'headless', '--json'];
+  // Launcher flags (--profile, --patch) must come before app flags (--json,
+  // --session-id, --approval-policy): dsh treats the first unknown token as
+  // the start of the app's arguments.
+  const args = ['--profile', 'headless'];
+  const patchLines = [
+    '- id: credentials',
+    '  disabled: false',
+    '- id: authorization',
+    '  disabled: false',
+    '- id: deepseek-account',
+    '  disabled: false',
+  ];
   if (params.model) {
     const colonIdx = params.model.indexOf(':');
     const provider = colonIdx > 0 ? params.model.slice(0, colonIdx) : 'trae';
     const modelId = colonIdx > 0 ? params.model.slice(colonIdx + 1) : params.model;
-    tempPatchPath = join(tmpdir(), `dsh-model-${randomUUID()}.yml`);
-    writeFileSync(
-      tempPatchPath,
-      `- id: agent-default-model\n  config:\n    provider: ${JSON.stringify(provider)}\n    model: ${JSON.stringify(modelId)}\n`,
-      'utf8',
+    patchLines.push(
+      '- id: agent-default-model',
+      '  config:',
+      `    provider: ${JSON.stringify(provider)}`,
+      `    model: ${JSON.stringify(modelId)}`,
     );
-    args.push('--patch', tempPatchPath);
   }
+  tempPatchPath = join(tmpdir(), `dsh-model-${randomUUID()}.yml`);
+  writeFileSync(tempPatchPath, `${patchLines.join('\n')}\n`, 'utf8');
+  args.push('--patch', tempPatchPath);
+  args.push('--json');
   if (params.sessionId) {
     args.push('--session-id', params.sessionId);
   }
