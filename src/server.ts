@@ -261,6 +261,21 @@ function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
   };
 }
 
+function computeBuildId(): string {
+  let maxMtime = 0;
+  for (const dirName of ['src', 'public']) {
+    const dirPath = join(PROJECT_ROOT, dirName);
+    if (!existsSync(dirPath)) continue;
+    for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (!/\.(ts|html|css|js)$/i.test(entry.name)) continue;
+      const mtime = Math.floor(statSync(join(dirPath, entry.name)).mtimeMs);
+      if (mtime > maxMtime) maxMtime = mtime;
+    }
+  }
+  return String(maxMtime);
+}
+
 export interface AppServerOptions {
   dbPath?: string;
   runner?: AgentRunner;
@@ -291,6 +306,7 @@ export function createAppServer(options: AppServerOptions = {}): {
         const modelCatalog = detectModelCatalog();
         sendJson(res, 200, {
           ok: true,
+          buildId: computeBuildId(),
           agents: AGENTS,
           rolePresets: ROLE_PRESETS,
           modelCatalog,

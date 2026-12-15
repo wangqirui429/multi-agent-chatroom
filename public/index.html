@@ -55,6 +55,7 @@
         </div>
 
         <div class="topbar-actions">
+          <button type="button" id="openModelsModalBtn" class="btn btn-primary">切换模型</button>
           <label class="control-inline" for="permissionSelect">
             <span>权限</span>
             <select id="permissionSelect" disabled>
@@ -204,6 +205,21 @@
         <button type="submit" class="btn btn-primary" value="save">保存生效</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="modelsOverviewDialog" closedby="any" aria-labelledby="modelsOverviewTitle">
+    <div class="dialog-body">
+      <div class="dialog-header">
+        <h1 id="modelsOverviewTitle" class="dialog-title">切换三个 AI 的模型与职责</h1>
+        <button type="button" id="closeModelsOverviewBtn" class="btn btn-ghost btn-sm" aria-label="关闭对话框">关闭</button>
+      </div>
+      <p id="modelsOverviewHint" class="brand-sub">可随时为当前房间单独切换各成员使用的模型与岗位预设；未选房间时修改将作为新房间默认配置。</p>
+      <div id="modelsOverviewGrid" class="models-overview-grid"></div>
+      <div class="dialog-actions">
+        <button type="button" id="refreshModelsInModalBtn" class="btn btn-ghost">刷新本机模型列表</button>
+        <button type="button" id="doneModelsOverviewBtn" class="btn btn-primary">完成</button>
+      </div>
+    </div>
   </dialog>
 
   <script type="module" src="/app.js"></script>

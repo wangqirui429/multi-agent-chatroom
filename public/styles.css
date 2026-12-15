@@ -666,6 +666,33 @@ dialog:modal {
   overscroll-behavior: contain;
 }
 
+#modelsOverviewDialog[open] {
+  width: min(720px, 94vw);
+}
+
+.models-overview-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.overview-agent-row {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-muted);
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+@media (max-width: 680px) {
+  .overview-agent-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 dialog::backdrop {
   background: rgba(0, 0, 0, 0.55);
   overflow: hidden;

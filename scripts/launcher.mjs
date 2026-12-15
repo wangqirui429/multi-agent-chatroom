@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -8,19 +8,58 @@ const PORT = Number(process.env.PORT ?? 3210);
 const HOST = process.env.HOST ?? '127.0.0.1';
 const BASE_URL = `http://${HOST}:${PORT}`;
 
-async function isHealthy() {
+function computeBuildId() {
+  let maxMtime = 0;
+  for (const dirName of ['src', 'public']) {
+    const dirPath = join(PROJECT_ROOT, dirName);
+    if (!existsSync(dirPath)) continue;
+    for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (!/\.(ts|html|css|js)$/i.test(entry.name)) continue;
+      const mtime = Math.floor(statSync(join(dirPath, entry.name)).mtimeMs);
+      if (mtime > maxMtime) maxMtime = mtime;
+    }
+  }
+  return String(maxMtime);
+}
+
+async function getRunningHealth() {
   try {
     const res = await fetch(`${BASE_URL}/api/health`, {
       signal: AbortSignal.timeout(1000),
     });
-    return res.ok;
+    if (!res.ok) return null;
+    return await res.json();
   } catch {
-    return false;
+    return null;
+  }
+}
+
+async function stopOutdatedServer() {
+  try {
+    await fetch(`${BASE_URL}/api/shutdown`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.timeout(2000),
+    });
+  } catch {
+    // Ignore shutdown errors and poll until port clears.
+  }
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    if (!(await getRunningHealth())) return;
+    await new Promise((r) => setTimeout(r, 150));
   }
 }
 
 async function ensureServerRunning() {
-  if (await isHealthy()) return;
+  const currentBuildId = computeBuildId();
+  const health = await getRunningHealth();
+  if (health && health.ok) {
+    if (health.buildId === currentBuildId) return;
+    await stopOutdatedServer();
+  }
 
   const dataDir = join(PROJECT_ROOT, 'data');
   mkdirSync(dataDir, { recursive: true });
@@ -43,7 +82,7 @@ async function ensureServerRunning() {
 
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
-    if (await isHealthy()) return;
+    if (await getRunningHealth()) return;
     await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error(`本地服务启动超时，请查看日志：${logPath}`);

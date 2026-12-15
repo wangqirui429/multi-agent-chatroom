@@ -13,6 +13,7 @@ const state = {
   events: [],
   sessions: [],
   agentConfigs: [],
+  draftConfigs: loadDraftConfigs(),
   rolePresets: [],
   modelSuggestions: { agy: [], codex: [], dsh: [] },
   modelCatalog: {
@@ -83,7 +84,56 @@ const el = {
   agentModelDatalist: document.getElementById('agentModelDatalist'),
   agentDefaultCheckbox: document.getElementById('agentDefaultCheckbox'),
   agentDialogError: document.getElementById('agentDialogError'),
+  openModelsModalBtn: document.getElementById('openModelsModalBtn'),
+  modelsOverviewDialog: document.getElementById('modelsOverviewDialog'),
+  closeModelsOverviewBtn: document.getElementById('closeModelsOverviewBtn'),
+  doneModelsOverviewBtn: document.getElementById('doneModelsOverviewBtn'),
+  refreshModelsInModalBtn: document.getElementById('refreshModelsInModalBtn'),
+  modelsOverviewGrid: document.getElementById('modelsOverviewGrid'),
 };
+
+function defaultRoleConfig(agentId) {
+  const fallbackPreset = agentId === 'agy' ? 'coordinator' : agentId === 'codex' ? 'coder' : 'reviewer';
+  const preset = state?.rolePresets?.find((p) => p.id === fallbackPreset);
+  return {
+    agent: agentId,
+    rolePreset: fallbackPreset,
+    roleTitle: preset?.label ?? AGENTS_META[agentId].role,
+    rolePrompt: preset?.prompt ?? '',
+    model: null,
+    isDefault: agentId === 'agy',
+  };
+}
+
+function loadDraftConfigs() {
+  try {
+    const raw = localStorage.getItem('multi_agent_draft_configs');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length === 3) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore invalid localStorage state.
+  }
+  return ['agy', 'codex', 'dsh'].map((id) => ({
+    agent: id,
+    rolePreset: id === 'agy' ? 'coordinator' : id === 'codex' ? 'coder' : 'reviewer',
+    roleTitle: id === 'agy' ? '主控统筹' : id === 'codex' ? '主力编码' : '深度审查',
+    rolePrompt: '',
+    model: null,
+    isDefault: id === 'agy',
+  }));
+}
+
+function saveDraftConfigs() {
+  try {
+    localStorage.setItem('multi_agent_draft_configs', JSON.stringify(state.draftConfigs));
+  } catch {
+    // Ignore storage quota issues.
+  }
+}
 
 async function api(url, options) {
   const res = await fetch(url, {
@@ -142,18 +192,10 @@ function renderRooms() {
 }
 
 function getAgentConfig(id) {
-  const found = state.agentConfigs.find((c) => c.agent === id);
+  const source = state.currentRoomId ? state.agentConfigs : state.draftConfigs;
+  const found = source.find((c) => c.agent === id);
   if (found) return found;
-  const fallbackPreset = id === 'agy' ? 'coordinator' : id === 'codex' ? 'coder' : 'reviewer';
-  const preset = state.rolePresets.find((p) => p.id === fallbackPreset);
-  return {
-    agent: id,
-    rolePreset: fallbackPreset,
-    roleTitle: preset?.label ?? AGENTS_META[id].role,
-    rolePrompt: preset?.prompt ?? '',
-    model: null,
-    isDefault: id === 'agy',
-  };
+  return defaultRoleConfig(id);
 }
 
 function renderMentionChips() {
@@ -166,7 +208,40 @@ function renderMentionChips() {
 }
 
 async function patchAgentConfig(agentId, patch) {
-  if (!state.currentRoomId) return;
+  if (!state.currentRoomId) {
+    state.draftConfigs = state.draftConfigs.map((cfg) => {
+      if (cfg.agent !== agentId) {
+        return patch.isDefault === true ? { ...cfg, isDefault: false } : cfg;
+      }
+      let nextPreset = patch.rolePreset ?? cfg.rolePreset;
+      let nextTitle = cfg.roleTitle;
+      let nextPrompt = cfg.rolePrompt;
+      if (patch.rolePreset !== undefined && patch.rolePreset !== 'custom') {
+        const preset = state.rolePresets.find((p) => p.id === patch.rolePreset);
+        if (preset) {
+          nextTitle = preset.label;
+          nextPrompt = preset.prompt;
+        }
+      }
+      if (patch.roleTitle !== undefined) nextTitle = patch.roleTitle.trim() || nextTitle;
+      if (patch.rolePrompt !== undefined) nextPrompt = patch.rolePrompt.trim();
+      const nextModel = patch.model !== undefined ? (patch.model || null) : cfg.model;
+      const nextDefault = patch.isDefault === true ? true : cfg.isDefault;
+      return {
+        ...cfg,
+        rolePreset: nextPreset,
+        roleTitle: nextTitle,
+        rolePrompt: nextPrompt,
+        model: nextModel,
+        isDefault: nextDefault,
+      };
+    });
+    saveDraftConfigs();
+    renderAgents();
+    renderMentionChips();
+    if (el.modelsOverviewDialog.open) renderModelsOverview();
+    return;
+  }
   const data = await api(
     `/api/rooms/${encodeURIComponent(state.currentRoomId)}/agents/${encodeURIComponent(agentId)}`,
     { method: 'PATCH', body: JSON.stringify(patch) },
@@ -174,6 +249,69 @@ async function patchAgentConfig(agentId, patch) {
   state.agentConfigs = data.agentConfigs;
   renderAgents();
   renderMentionChips();
+  if (el.modelsOverviewDialog.open) renderModelsOverview();
+}
+
+function populateRoleSelect(selectEl, cfg, agentId) {
+  selectEl.replaceChildren();
+  const presets = state.rolePresets.length
+    ? state.rolePresets
+    : [{ id: cfg.rolePreset, label: cfg.roleTitle }];
+  for (const p of presets) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.id === 'custom' && cfg.rolePreset === 'custom' ? `自定义：${cfg.roleTitle}` : p.label;
+    selectEl.appendChild(opt);
+  }
+  selectEl.value = cfg.rolePreset;
+  selectEl.addEventListener('change', () => {
+    const nextPreset = selectEl.value;
+    if (nextPreset === 'custom') {
+      selectEl.value = cfg.rolePreset;
+      openAgentDialog(agentId, 'custom');
+      return;
+    }
+    void patchAgentConfig(agentId, { rolePreset: nextPreset });
+  });
+}
+
+function populateModelSelect(selectEl, cfg, agentId) {
+  selectEl.replaceChildren();
+  const catalog = state.modelCatalog[agentId] || { defaultLabel: 'CLI 默认', options: [] };
+  const defaultOpt = document.createElement('option');
+  defaultOpt.value = '';
+  defaultOpt.textContent = `默认 · ${catalog.defaultLabel || 'CLI 默认'}`;
+  selectEl.appendChild(defaultOpt);
+
+  const knownValues = new Set(['']);
+  for (const item of catalog.options || []) {
+    const opt = document.createElement('option');
+    opt.value = item.value;
+    opt.textContent = item.label;
+    selectEl.appendChild(opt);
+    knownValues.add(item.value);
+  }
+  if (cfg.model && !knownValues.has(cfg.model)) {
+    const customCurOpt = document.createElement('option');
+    customCurOpt.value = cfg.model;
+    customCurOpt.textContent = `自定义 · ${cfg.model}`;
+    selectEl.appendChild(customCurOpt);
+  }
+  const customEntryOpt = document.createElement('option');
+  customEntryOpt.value = '__custom__';
+  customEntryOpt.textContent = '自定义输入模型...';
+  selectEl.appendChild(customEntryOpt);
+
+  selectEl.value = cfg.model || '';
+  selectEl.addEventListener('change', () => {
+    if (selectEl.value === '__custom__') {
+      selectEl.value = cfg.model || '';
+      openAgentDialog(agentId);
+      el.agentModelInput.focus();
+      return;
+    }
+    void patchAgentConfig(agentId, { model: selectEl.value || null });
+  });
 }
 
 function renderAgents() {
@@ -224,33 +362,13 @@ function renderAgents() {
     roleTag.textContent = '职责';
     const roleSelect = document.createElement('select');
     roleSelect.className = 'agent-role-select';
-    roleSelect.disabled = !state.room;
     roleSelect.setAttribute('aria-label', `${meta.name} 分工预设`);
-    const presets = state.rolePresets.length
-      ? state.rolePresets
-      : [{ id: cfg.rolePreset, label: cfg.roleTitle }];
-    for (const p of presets) {
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      opt.textContent = p.id === 'custom' && cfg.rolePreset === 'custom' ? `自定义：${cfg.roleTitle}` : p.label;
-      roleSelect.appendChild(opt);
-    }
-    roleSelect.value = cfg.rolePreset;
-    roleSelect.addEventListener('change', () => {
-      const nextPreset = roleSelect.value;
-      if (nextPreset === 'custom') {
-        roleSelect.value = cfg.rolePreset;
-        openAgentDialog(id, 'custom');
-        return;
-      }
-      void patchAgentConfig(id, { rolePreset: nextPreset });
-    });
+    populateRoleSelect(roleSelect, cfg, id);
 
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
     editBtn.className = 'btn btn-ghost btn-sm';
     editBtn.textContent = '编辑';
-    editBtn.disabled = !state.room;
     editBtn.addEventListener('click', () => openAgentDialog(id));
     roleRow.append(roleTag, roleSelect, editBtn);
 
@@ -261,44 +379,8 @@ function renderAgents() {
     modelTag.textContent = '模型';
     const modelSelect = document.createElement('select');
     modelSelect.className = 'agent-model-select';
-    modelSelect.disabled = !state.room;
     modelSelect.setAttribute('aria-label', `${meta.name} 模型切换`);
-
-    const catalog = state.modelCatalog[id] || { defaultLabel: 'CLI 默认', options: [] };
-    const defaultOpt = document.createElement('option');
-    defaultOpt.value = '';
-    defaultOpt.textContent = `默认 · ${catalog.defaultLabel || 'CLI 默认'}`;
-    modelSelect.appendChild(defaultOpt);
-
-    const knownValues = new Set(['']);
-    for (const item of catalog.options || []) {
-      const opt = document.createElement('option');
-      opt.value = item.value;
-      opt.textContent = item.label;
-      modelSelect.appendChild(opt);
-      knownValues.add(item.value);
-    }
-    if (cfg.model && !knownValues.has(cfg.model)) {
-      const customCurOpt = document.createElement('option');
-      customCurOpt.value = cfg.model;
-      customCurOpt.textContent = `自定义 · ${cfg.model}`;
-      modelSelect.appendChild(customCurOpt);
-    }
-    const customEntryOpt = document.createElement('option');
-    customEntryOpt.value = '__custom__';
-    customEntryOpt.textContent = '自定义输入模型...';
-    modelSelect.appendChild(customEntryOpt);
-
-    modelSelect.value = cfg.model || '';
-    modelSelect.addEventListener('change', () => {
-      if (modelSelect.value === '__custom__') {
-        modelSelect.value = cfg.model || '';
-        openAgentDialog(id);
-        el.agentModelInput.focus();
-        return;
-      }
-      void patchAgentConfig(id, { model: modelSelect.value || null });
-    });
+    populateModelSelect(modelSelect, cfg, id);
     modelRow.append(modelTag, modelSelect);
 
     const metaLine = document.createElement('div');
@@ -315,7 +397,7 @@ function renderAgents() {
 
     const actions = document.createElement('div');
     actions.className = 'agent-actions';
-    if (state.room && !cfg.isDefault) {
+    if (!cfg.isDefault) {
       const defaultBtn = document.createElement('button');
       defaultBtn.type = 'button';
       defaultBtn.className = 'btn btn-ghost btn-sm';
@@ -652,9 +734,63 @@ function attachLightDismiss(dialog) {
 
 attachLightDismiss(el.roomDialog);
 attachLightDismiss(el.agentDialog);
+attachLightDismiss(el.modelsOverviewDialog);
+
+function renderModelsOverview() {
+  el.modelsOverviewGrid.replaceChildren();
+  for (const id of ['agy', 'codex', 'dsh']) {
+    const meta = AGENTS_META[id];
+    const cfg = getAgentConfig(id);
+    const row = document.createElement('div');
+    row.className = 'overview-agent-row';
+
+    const info = document.createElement('div');
+    const nameEl = document.createElement('div');
+    nameEl.className = `agent-name sender-${id}`;
+    nameEl.textContent = `${meta.name} (@${id})`;
+    const subEl = document.createElement('div');
+    subEl.className = 'agent-role';
+    subEl.textContent = cfg.isDefault ? '当前为默认回复成员' : '按 @ 点名唤醒';
+    info.append(nameEl, subEl);
+
+    const roleSelect = document.createElement('select');
+    roleSelect.className = 'agent-role-select';
+    roleSelect.setAttribute('aria-label', `${meta.name} 概览岗位`);
+    populateRoleSelect(roleSelect, cfg, id);
+
+    const modelSelect = document.createElement('select');
+    modelSelect.className = 'agent-model-select';
+    modelSelect.setAttribute('aria-label', `${meta.name} 概览模型`);
+    populateModelSelect(modelSelect, cfg, id);
+
+    row.append(info, roleSelect, modelSelect);
+    el.modelsOverviewGrid.appendChild(row);
+  }
+}
+
+el.openModelsModalBtn.addEventListener('click', () => {
+  renderModelsOverview();
+  el.modelsOverviewDialog.showModal();
+});
+el.closeModelsOverviewBtn.addEventListener('click', () => el.modelsOverviewDialog.close());
+el.doneModelsOverviewBtn.addEventListener('click', () => el.modelsOverviewDialog.close());
+el.refreshModelsInModalBtn.addEventListener('click', async () => {
+  el.refreshModelsInModalBtn.disabled = true;
+  el.refreshModelsInModalBtn.textContent = '刷新中...';
+  try {
+    const data = await api('/api/models?refresh=1');
+    if (data.modelCatalog) {
+      state.modelCatalog = data.modelCatalog;
+      renderAgents();
+      renderModelsOverview();
+    }
+  } finally {
+    el.refreshModelsInModalBtn.disabled = false;
+    el.refreshModelsInModalBtn.textContent = '刷新本机模型列表';
+  }
+});
 
 function openAgentDialog(agentId, forcedPreset) {
-  if (!state.room) return;
   const cfg = getAgentConfig(agentId);
   state.editingAgentId = agentId;
   el.agentDialogError.hidden = true;
@@ -688,7 +824,7 @@ el.agentPresetSelect.addEventListener('change', () => {
 
 el.agentDialogForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!state.editingAgentId || !state.currentRoomId) return;
+  if (!state.editingAgentId) return;
   el.agentDialogError.hidden = true;
   try {
     const selectedId = el.agentPresetSelect.value;
@@ -788,6 +924,30 @@ el.roomDialogForm.addEventListener('submit', async (e) => {
         }),
       });
       el.roomDialog.close();
+      for (const cfg of state.draftConfigs) {
+        const def = defaultRoleConfig(cfg.agent);
+        const changed =
+          cfg.rolePreset !== def.rolePreset ||
+          cfg.roleTitle !== def.roleTitle ||
+          (cfg.rolePrompt && cfg.rolePrompt !== def.rolePrompt) ||
+          cfg.model !== null ||
+          cfg.isDefault !== def.isDefault;
+        if (changed) {
+          await api(
+            `/api/rooms/${encodeURIComponent(data.room.id)}/agents/${encodeURIComponent(cfg.agent)}`,
+            {
+              method: 'PATCH',
+              body: JSON.stringify({
+                rolePreset: cfg.rolePreset,
+                roleTitle: cfg.roleTitle,
+                rolePrompt: cfg.rolePrompt,
+                model: cfg.model || null,
+                isDefault: cfg.isDefault,
+              }),
+            },
+          );
+        }
+      }
       await refreshRooms();
       await selectRoom(data.room.id);
     } else if (state.currentRoomId) {
