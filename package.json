@@ -1,0 +1,27 @@
+{
+  "name": "multi-agent-chatroom",
+  "version": "0.1.0",
+  "description": "Local multi-agent group chatroom orchestrating Antigravity (agy), OpenAI Codex, and DeepSeek Harness (dsh) over Node.js 24 native TypeScript and SQLite.",
+  "license": "MIT",
+  "private": false,
+  "type": "module",
+  "keywords": [
+    "multi-agent",
+    "antigravity",
+    "codex",
+    "deepseek-harness",
+    "dsh",
+    "sqlite",
+    "chatroom"
+  ],
+  "scripts": {
+    "start": "node src/server.ts",
+    "launch": "node scripts/launcher.mjs",
+    "stop": "node scripts/stop.mjs",
+    "shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1",
+    "test": "node --test test/*.test.ts"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

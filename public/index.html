@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>本地多智能体群聊室</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div>
+          <h1 class="brand-title">多智能体群聊室</h1>
+          <p class="brand-sub">Antigravity · Codex · dsh</p>
+        </div>
+        <button type="button" id="newRoomBtn" class="btn btn-primary">+ 新建房间</button>
+      </div>
+
+      <section class="sidebar-section">
+        <div class="section-label">协作房间</div>
+        <ul id="roomList" class="room-list" aria-label="房间列表"></ul>
+      </section>
+
+      <section class="sidebar-section">
+        <div class="section-label-row">
+          <span class="section-label">成员分工与会话</span>
+          <button type="button" id="rotateRolesBtn" class="btn btn-ghost btn-sm" disabled>轮换分工</button>
+        </div>
+        <div id="agentCards" class="agent-cards"></div>
+      </section>
+
+      <div class="sidebar-footer">
+        <span id="serverStatusText" class="brand-sub">本地服务运行中</span>
+        <button type="button" id="shutdownBtn" class="btn btn-ghost btn-sm">停止后台</button>
+      </div>
+    </aside>
+
+    <main class="main-pane">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="room-heading-row">
+            <h2 id="currentRoomName" class="room-title">未选择房间</h2>
+            <span id="hopBadge" class="badge">接力 0/4</span>
+            <span id="pauseBadge" class="badge badge-warn" hidden>已暂停</span>
+          </div>
+          <div class="workspace-row">
+            <span id="currentWorkspace" class="workspace-path">请新建或选择一个房间</span>
+            <button type="button" id="changeDirBtn" class="btn btn-ghost btn-sm" hidden>切换目录</button>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <label class="control-inline" for="permissionSelect">
+            <span>权限</span>
+            <select id="permissionSelect" disabled>
+              <option value="readonly">只读讨论</option>
+              <option value="edit">允许改写</option>
+            </select>
+          </label>
+          <label class="control-inline" for="hopLimitSelect">
+            <span>接力上限</span>
+            <select id="hopLimitSelect" disabled>
+              <option value="2">2 轮</option>
+              <option value="4">4 轮</option>
+              <option value="6">6 轮</option>
+              <option value="10">10 轮</option>
+            </select>
+          </label>
+          <button type="button" id="pauseBtn" class="btn btn-danger" disabled>紧急暂停</button>
+          <button type="button" id="resumeBtn" class="btn btn-primary" hidden>继续接力</button>
+        </div>
+      </header>
+
+      <div class="search-bar">
+        <input id="searchInput" type="search" placeholder="搜索本房间聊天记录或工具日志..." aria-label="搜索记录">
+        <button type="button" id="searchBtn" class="btn btn-ghost btn-sm">搜索</button>
+        <button type="button" id="clearSearchBtn" class="btn btn-ghost btn-sm" hidden>清除</button>
+      </div>
+
+      <section id="searchResults" class="search-results" hidden aria-live="polite"></section>
+
+      <section id="timeline" class="timeline" aria-live="polite"></section>
+
+      <footer class="composer">
+        <div class="mention-bar">
+          <span class="mention-hint">快捷点名：</span>
+          <button type="button" class="chip" data-mention="@agy">@agy 主控</button>
+          <button type="button" class="chip" data-mention="@codex">@codex 编码</button>
+          <button type="button" class="chip" data-mention="@dsh">@dsh 审查</button>
+          <button type="button" class="chip" data-mention="@all">@all 全员</button>
+        </div>
+        <form id="messageForm" class="composer-form">
+          <textarea
+            id="messageInput"
+            rows="3"
+            placeholder="输入需求或消息，例如：@agy 先拆解需求，再让 @codex 实现，最后 @dsh 审查（Enter 发送，Shift+Enter 换行）"
+            disabled
+          ></textarea>
+          <button type="submit" id="sendBtn" class="btn btn-primary send-btn" disabled>发送</button>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <dialog id="roomDialog" closedby="any" aria-labelledby="roomDialogTitle">
+    <form id="roomDialogForm" class="dialog-body" method="dialog">
+      <div class="dialog-header">
+        <h1 id="roomDialogTitle" class="dialog-title">新建协作房间</h1>
+        <button type="button" id="closeDialogBtn" class="btn btn-ghost btn-sm" aria-label="关闭对话框">关闭</button>
+      </div>
+
+      <div id="roomNameGroup" class="field">
+        <label for="roomNameInput">房间名称</label>
+        <input id="roomNameInput" type="text" placeholder="例如：英语阅读器改造" autofocus>
+      </div>
+
+      <div class="field">
+        <label for="workspaceInput">工作目录路径</label>
+        <input id="workspaceInput" type="text" placeholder="输入或从下方选择文件夹，也可新建子目录">
+      </div>
+
+      <div id="modeGroup" class="field-row">
+        <label class="field">
+          <span>初始权限</span>
+          <select id="dialogPermissionSelect">
+            <option value="readonly">只读讨论（推荐先讨论）</option>
+            <option value="edit">允许改写文件</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>自动接力上限</span>
+          <select id="dialogHopSelect">
+            <option value="4" selected>4 轮</option>
+            <option value="2">2 轮</option>
+            <option value="6">6 轮</option>
+            <option value="10">10 轮</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="browser-box">
+        <div class="browser-bar">
+          <button type="button" id="browseUpBtn" class="btn btn-ghost btn-sm">上一级</button>
+          <span id="browseCurrentPath" class="browse-path">正在加载目录...</span>
+        </div>
+        <div id="dirList" class="dir-list"></div>
+        <div class="mkdir-row">
+          <input id="newFolderInput" type="text" placeholder="在此目录下新建文件夹名称...">
+          <button type="button" id="mkdirBtn" class="btn btn-ghost btn-sm">新建并选中</button>
+        </div>
+      </div>
+
+      <p id="dialogError" class="error-text" hidden></p>
+
+      <div class="dialog-actions">
+        <button type="button" id="cancelDialogBtn" class="btn btn-ghost">取消</button>
+        <button type="submit" id="confirmDialogBtn" class="btn btn-primary" value="confirm">确认</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="agentDialog" closedby="any" aria-labelledby="agentDialogTitle">
+    <form id="agentDialogForm" class="dialog-body" method="dialog">
+      <div class="dialog-header">
+        <h1 id="agentDialogTitle" class="dialog-title">编辑成员职责与模型</h1>
+        <button type="button" id="closeAgentDialogBtn" class="btn btn-ghost btn-sm" aria-label="关闭对话框">关闭</button>
+      </div>
+
+      <div class="field">
+        <label for="agentPresetSelect">岗位预设</label>
+        <select id="agentPresetSelect"></select>
+      </div>
+
+      <div class="field">
+        <label for="agentRoleTitleInput">岗位名称</label>
+        <input id="agentRoleTitleInput" type="text" placeholder="例如：前端主控 / 安全审计">
+      </div>
+
+      <div class="field">
+        <label for="agentRolePromptInput">具体职责说明</label>
+        <textarea id="agentRolePromptInput" rows="4" placeholder="填写该智能体在此房间具体负责什么、输出什么..."></textarea>
+      </div>
+
+      <div class="field">
+        <label for="agentModelInput">指定模型（可选）</label>
+        <input id="agentModelInput" type="text" list="agentModelDatalist" placeholder="留空则跟随本机默认模型配置">
+        <datalist id="agentModelDatalist"></datalist>
+      </div>
+
+      <label class="checkbox-row" for="agentDefaultCheckbox">
+        <input id="agentDefaultCheckbox" type="checkbox">
+        <span>设为不写 @ 点名时的默认回复成员</span>
+      </label>
+
+      <p id="agentDialogError" class="error-text" hidden></p>
+
+      <div class="dialog-actions">
+        <button type="button" id="cancelAgentDialogBtn" class="btn btn-ghost">取消</button>
+        <button type="submit" class="btn btn-primary" value="save">保存生效</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
