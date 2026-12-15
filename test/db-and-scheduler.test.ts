@@ -189,6 +189,15 @@ test('dynamic role switching, custom prompts, model override, default responder,
   const base = `http://127.0.0.1:${addr.port}`;
 
   try {
+    const healthRes = await fetch(`${base}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = (await healthRes.json()) as {
+      modelCatalog: Record<string, { defaultLabel: string; options: unknown[] }>;
+    };
+    assert.ok(Array.isArray(health.modelCatalog.agy.options));
+    assert.ok(Array.isArray(health.modelCatalog.codex.options));
+    assert.ok(Array.isArray(health.modelCatalog.dsh.options));
+
     const roomRes = await fetch(`${base}/api/rooms`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -245,6 +254,20 @@ test('dynamic role switching, custom prompts, model override, default responder,
     assert.equal(byAgent.get('codex')?.roleTitle, '主控统筹');
     assert.equal(byAgent.get('dsh')?.roleTitle, '安全审计');
     assert.equal(byAgent.get('dsh')?.model, 'bailian:qwen4-max');
+
+    const resetModelRes = await fetch(`${base}/api/rooms/${room.id}/agents/dsh`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: null }),
+    });
+    assert.equal(resetModelRes.status, 200);
+    const resetData = (await resetModelRes.json()) as {
+      agentConfigs: Array<{ agent: string; model: string | null }>;
+    };
+    assert.equal(resetData.agentConfigs.find((c) => c.agent === 'dsh')?.model, null);
+    const stateRes = await fetch(`${base}/api/rooms/${room.id}/state`);
+    const stateData = (await stateRes.json()) as { messages: Array<{ content: string }> };
+    assert.ok(stateData.messages.some((m) => m.content.includes('已恢复本机默认模型')));
   } finally {
     await new Promise<void>((resolve) => app.server.close(() => resolve()));
     app.db.close();

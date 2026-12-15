@@ -11,7 +11,7 @@ import type {
   RunnerResult,
 } from './types.ts';
 
-function resolveAgyExecutable(): string {
+export function resolveAgyExecutable(): string {
   const localAppData = process.env.LOCALAPPDATA ?? '';
   const candidate = join(localAppData, 'agy', 'bin', 'agy.exe');
   return existsSync(candidate) ? candidate : 'agy';

@@ -1,14 +1,25 @@
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { ChatDatabase } from './db.ts';
-import { cliAgentRunner } from './runners.ts';
+import { cliAgentRunner, resolveAgyExecutable } from './runners.ts';
 import { RoomScheduler } from './scheduler.ts';
 import { AGENTS, ROLE_PRESETS } from './types.ts';
-import type { AgentId, AgentRunner, PermissionMode, RolePresetId } from './types.ts';
+import type {
+  AgentId,
+  AgentModelCatalog,
+  AgentRunner,
+  ModelOption,
+  PermissionMode,
+  RolePresetId,
+} from './types.ts';
+
+const execFileAsync = promisify(execFile);
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 const PUBLIC_DIR = join(PROJECT_ROOT, 'public');
@@ -97,10 +108,77 @@ function listSubdirectories(rawPath: string | null): {
   };
 }
 
-function detectModelSuggestions(): Record<AgentId, string[]> {
-  const codexModels: string[] = [];
-  const dshModels: string[] = [];
+let agyModelsCache: ModelOption[] = [
+  { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+  { value: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+  { value: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+  { value: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+  { value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+  { value: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+  { value: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)' },
+  { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+  { value: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+  { value: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+  { value: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+  { value: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+  { value: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
+  { value: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)' },
+  { value: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+  { value: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+  { value: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
+  { value: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+  { value: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+  { value: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
+];
+
+async function refreshAgyModelsAsync(): Promise<ModelOption[]> {
   try {
+    const { stdout, stderr } = await execFileAsync(resolveAgyExecutable(), ['models'], {
+      timeout: 15000,
+      windowsHide: true,
+    });
+    const parsed: ModelOption[] = [];
+    for (const line of `${stdout ?? ''}\n${stderr ?? ''}`.split(/\r?\n/)) {
+      const m = line.trim().match(/^([A-Za-z0-9._-]+)\t(.+)$/);
+      if (m) {
+        parsed.push({ value: m[1], label: m[2].trim() });
+      }
+    }
+    if (parsed.length > 0) {
+      agyModelsCache = parsed;
+    }
+  } catch {
+    // Keep existing cache when offline or agy CLI unavailable.
+  }
+  return agyModelsCache;
+}
+
+function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
+  let agyDefault = 'CLI 默认';
+  try {
+    const agySettingsPath = join(homedir(), '.gemini', 'antigravity-cli', 'settings.json');
+    if (existsSync(agySettingsPath)) {
+      const parsed = JSON.parse(readFileSync(agySettingsPath, 'utf8')) as { model?: unknown };
+      if (typeof parsed.model === 'string' && parsed.model.trim()) {
+        agyDefault = parsed.model.trim();
+      }
+    }
+  } catch {
+    // Ignore optional agy settings read failures.
+  }
+
+  let codexDefault = 'CLI 默认';
+  const codexOptions: ModelOption[] = [];
+  try {
+    const codexConfigPath = join(homedir(), '.codex', 'config.toml');
+    if (existsSync(codexConfigPath)) {
+      const text = readFileSync(codexConfigPath, 'utf8');
+      const modelMatch = text.match(/^\s*model\s*=\s*"([^"]+)"/m);
+      const providerMatch = text.match(/^\s*model_provider\s*=\s*"([^"]+)"/m);
+      if (modelMatch) {
+        codexDefault = providerMatch ? `${providerMatch[1]}:${modelMatch[1]}` : modelMatch[1];
+      }
+    }
     const catalogPath = join(homedir(), '.codex', 'bailian-catalog.json');
     if (existsSync(catalogPath)) {
       const parsed = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
@@ -108,31 +186,78 @@ function detectModelSuggestions(): Record<AgentId, string[]> {
       };
       for (const m of parsed.models ?? []) {
         const slug = m.slug ?? m.id;
-        if (slug) codexModels.push(`bailian:${slug}`);
+        if (slug) {
+          codexOptions.push({ value: `bailian:${slug}`, label: `bailian · ${slug}` });
+        }
       }
     }
   } catch {
-    // Ignore optional catalog read failures.
+    // Ignore optional codex catalog read failures.
   }
+
+  let dshDefault = 'CLI 默认';
+  const dshOptions: ModelOption[] = [];
+  const dshSeen = new Set<string>();
   try {
     const dshPatchPath = join(homedir(), '.dsh', 'profiles', 'headless', 'cordis.patch.yml');
     if (existsSync(dshPatchPath)) {
-      const text = readFileSync(dshPatchPath, 'utf8');
-      for (const m of text.matchAll(/^\s*-\s+id:\s*'?([A-Za-z0-9._/-]+)'?/gm)) {
-        const id = m[1];
-        if (!['agent-default-model', 'llm-pi-ai', 'dsh-connect-trae'].includes(id)) {
-          const formatted = id.includes('/') ? `bailian:${id}` : `trae:${id}`;
-          if (!dshModels.includes(formatted)) dshModels.push(formatted);
+      const lines = readFileSync(dshPatchPath, 'utf8').split(/\r?\n/);
+      let section = '';
+      let defaultProvider = '';
+      let defaultModel = '';
+      let piProvider = 'bailian';
+      for (const line of lines) {
+        const topMatch = line.match(/^-\s+id:\s*'?([A-Za-z0-9._-]+)'?/);
+        if (topMatch) {
+          section = topMatch[1];
+          continue;
         }
+        if (section === 'agent-default-model') {
+          const pm = line.match(/^\s+provider:\s*'?([A-Za-z0-9._-]+)'?/);
+          const mm = line.match(/^\s+model:\s*'?([A-Za-z0-9._/-]+)'?/);
+          if (pm) defaultProvider = pm[1];
+          if (mm) defaultModel = mm[1];
+          continue;
+        }
+        if (section === 'llm-pi-ai') {
+          const provMatch = line.match(/^      ([A-Za-z0-9._-]+):\s*$/);
+          if (provMatch) {
+            piProvider = provMatch[1];
+            continue;
+          }
+          const idMatch = line.match(/^\s+-\s+id:\s*'?([A-Za-z0-9._/-]+)'?/);
+          if (idMatch) {
+            const val = `${piProvider}:${idMatch[1]}`;
+            if (!dshSeen.has(val)) {
+              dshSeen.add(val);
+              dshOptions.push({ value: val, label: `${piProvider} · ${idMatch[1]}` });
+            }
+          }
+          continue;
+        }
+        if (section === 'dsh-connect-trae') {
+          const idMatch = line.match(/^\s+-\s+id:\s*'?([A-Za-z0-9._/-]+)'?/);
+          if (idMatch) {
+            const val = `trae:${idMatch[1]}`;
+            if (!dshSeen.has(val)) {
+              dshSeen.add(val);
+              dshOptions.push({ value: val, label: `trae · ${idMatch[1]}` });
+            }
+          }
+        }
+      }
+      if (defaultModel) {
+        dshDefault = defaultProvider ? `${defaultProvider}:${defaultModel}` : defaultModel;
       }
     }
   } catch {
     // Ignore optional dsh catalog read failures.
   }
+
   return {
-    agy: [],
-    codex: codexModels,
-    dsh: dshModels.slice(0, 25),
+    agy: { defaultLabel: agyDefault, options: agyModelsCache },
+    codex: { defaultLabel: codexDefault, options: codexOptions },
+    dsh: { defaultLabel: dshDefault, options: dshOptions.slice(0, 30) },
   };
 }
 
@@ -152,6 +277,9 @@ export function createAppServer(options: AppServerOptions = {}): {
   const dbPath = options.dbPath ?? process.env.DB_PATH ?? join(PROJECT_ROOT, 'data', 'chatroom.db');
   const db = new ChatDatabase(dbPath);
   const scheduler = new RoomScheduler(db, options.runner ?? cliAgentRunner);
+  if (!options.runner) {
+    void refreshAgyModelsAsync();
+  }
 
   const server = createServer(async (req, res) => {
     try {
@@ -160,13 +288,27 @@ export function createAppServer(options: AppServerOptions = {}): {
       const method = req.method ?? 'GET';
 
       if (method === 'GET' && pathname === '/api/health') {
+        const modelCatalog = detectModelCatalog();
         sendJson(res, 200, {
           ok: true,
           agents: AGENTS,
           rolePresets: ROLE_PRESETS,
-          modelSuggestions: detectModelSuggestions(),
+          modelCatalog,
+          modelSuggestions: {
+            agy: modelCatalog.agy.options.map((o) => o.value),
+            codex: modelCatalog.codex.options.map((o) => o.value),
+            dsh: modelCatalog.dsh.options.map((o) => o.value),
+          },
           defaultBrowseRoot: PROJECT_ROOT,
         });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/models') {
+        if (url.searchParams.get('refresh') === '1') {
+          await refreshAgyModelsAsync();
+        }
+        sendJson(res, 200, { modelCatalog: detectModelCatalog() });
         return;
       }
 
@@ -305,10 +447,24 @@ export function createAppServer(options: AppServerOptions = {}): {
             isDefault: body.isDefault === true,
           });
           const updated = agentConfigs.find((c) => c.agent === agent)!;
-          const parts = [`@${agent} 分工已切换为「${updated.roleTitle}」`];
-          if (updated.model) parts.push(`模型：${updated.model}`);
-          if (body.isDefault === true) parts.push('并设为默认响应成员');
-          scheduler.notifyAgentConfigsChanged(roomId, parts.join('，'));
+          const parts: string[] = [];
+          if (
+            body.rolePreset !== undefined ||
+            body.roleTitle !== undefined ||
+            body.rolePrompt !== undefined
+          ) {
+            parts.push(`分工已切换为「${updated.roleTitle}」`);
+          }
+          if (body.model !== undefined) {
+            parts.push(updated.model ? `模型已切换为 ${updated.model}` : '已恢复本机默认模型');
+          }
+          if (body.isDefault === true) {
+            parts.push('已设为默认响应成员');
+          }
+          scheduler.notifyAgentConfigsChanged(
+            roomId,
+            `@${agent} ${parts.join('，') || '配置已更新'}`,
+          );
           sendJson(res, 200, { agentConfigs });
           return;
         }

@@ -86,6 +86,16 @@ export const AGENTS: Record<AgentId, AgentMeta> = {
   },
 };
 
+export interface ModelOption {
+  value: string;
+  label: string;
+}
+
+export interface AgentModelCatalog {
+  defaultLabel: string;
+  options: ModelOption[];
+}
+
 export interface RoomAgentConfig {
   roomId: string;
   agent: AgentId;

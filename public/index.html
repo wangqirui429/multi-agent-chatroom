@@ -25,8 +25,11 @@
 
       <section class="sidebar-section">
         <div class="section-label-row">
-          <span class="section-label">成员分工与会话</span>
-          <button type="button" id="rotateRolesBtn" class="btn btn-ghost btn-sm" disabled>轮换分工</button>
+          <span class="section-label">成员分工与模型</span>
+          <div class="agent-actions">
+            <button type="button" id="refreshModelsBtn" class="btn btn-ghost btn-sm" title="重新扫描本机可用模型">刷新模型</button>
+            <button type="button" id="rotateRolesBtn" class="btn btn-ghost btn-sm" disabled>轮换分工</button>
+          </div>
         </div>
         <div id="agentCards" class="agent-cards"></div>
       </section>

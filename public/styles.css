@@ -151,8 +151,8 @@ body {
 }
 
 .sidebar-section:first-of-type {
-  flex: 1 1 140px;
-  min-height: 120px;
+  flex: 1 1 110px;
+  min-height: 84px;
   flex-shrink: 1;
 }
 
@@ -282,7 +282,21 @@ body {
   min-width: 0;
 }
 
-.agent-role-select {
+.agent-model-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-field-tag {
+  font-size: 11px;
+  color: var(--text-sub);
+  flex-shrink: 0;
+}
+
+.agent-role-select,
+.agent-model-select {
   flex: 1 1 auto;
   min-width: 0;
   padding: 3px 6px;

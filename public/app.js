@@ -15,6 +15,11 @@ const state = {
   agentConfigs: [],
   rolePresets: [],
   modelSuggestions: { agy: [], codex: [], dsh: [] },
+  modelCatalog: {
+    agy: { defaultLabel: 'CLI 默认', options: [] },
+    codex: { defaultLabel: 'CLI 默认', options: [] },
+    dsh: { defaultLabel: 'CLI 默认', options: [] },
+  },
   editingAgentId: null,
   streams: new Map(), // jobId -> { agent, text, tools: [] }
   eventSource: null,
@@ -64,6 +69,7 @@ const el = {
   cancelDialogBtn: document.getElementById('cancelDialogBtn'),
   serverStatusText: document.getElementById('serverStatusText'),
   shutdownBtn: document.getElementById('shutdownBtn'),
+  refreshModelsBtn: document.getElementById('refreshModelsBtn'),
   rotateRolesBtn: document.getElementById('rotateRolesBtn'),
   agentDialog: document.getElementById('agentDialog'),
   agentDialogTitle: document.getElementById('agentDialogTitle'),
@@ -213,6 +219,9 @@ function renderAgents() {
 
     const roleRow = document.createElement('div');
     roleRow.className = 'agent-role-row';
+    const roleTag = document.createElement('span');
+    roleTag.className = 'agent-field-tag';
+    roleTag.textContent = '职责';
     const roleSelect = document.createElement('select');
     roleSelect.className = 'agent-role-select';
     roleSelect.disabled = !state.room;
@@ -243,11 +252,58 @@ function renderAgents() {
     editBtn.textContent = '编辑';
     editBtn.disabled = !state.room;
     editBtn.addEventListener('click', () => openAgentDialog(id));
-    roleRow.append(roleSelect, editBtn);
+    roleRow.append(roleTag, roleSelect, editBtn);
+
+    const modelRow = document.createElement('div');
+    modelRow.className = 'agent-model-row';
+    const modelTag = document.createElement('span');
+    modelTag.className = 'agent-field-tag';
+    modelTag.textContent = '模型';
+    const modelSelect = document.createElement('select');
+    modelSelect.className = 'agent-model-select';
+    modelSelect.disabled = !state.room;
+    modelSelect.setAttribute('aria-label', `${meta.name} 模型切换`);
+
+    const catalog = state.modelCatalog[id] || { defaultLabel: 'CLI 默认', options: [] };
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = `默认 · ${catalog.defaultLabel || 'CLI 默认'}`;
+    modelSelect.appendChild(defaultOpt);
+
+    const knownValues = new Set(['']);
+    for (const item of catalog.options || []) {
+      const opt = document.createElement('option');
+      opt.value = item.value;
+      opt.textContent = item.label;
+      modelSelect.appendChild(opt);
+      knownValues.add(item.value);
+    }
+    if (cfg.model && !knownValues.has(cfg.model)) {
+      const customCurOpt = document.createElement('option');
+      customCurOpt.value = cfg.model;
+      customCurOpt.textContent = `自定义 · ${cfg.model}`;
+      modelSelect.appendChild(customCurOpt);
+    }
+    const customEntryOpt = document.createElement('option');
+    customEntryOpt.value = '__custom__';
+    customEntryOpt.textContent = '自定义输入模型...';
+    modelSelect.appendChild(customEntryOpt);
+
+    modelSelect.value = cfg.model || '';
+    modelSelect.addEventListener('change', () => {
+      if (modelSelect.value === '__custom__') {
+        modelSelect.value = cfg.model || '';
+        openAgentDialog(id);
+        el.agentModelInput.focus();
+        return;
+      }
+      void patchAgentConfig(id, { model: modelSelect.value || null });
+    });
+    modelRow.append(modelTag, modelSelect);
 
     const metaLine = document.createElement('div');
     metaLine.className = 'agent-meta-line';
-    const summaryText = `${cfg.model ? `模型 ${cfg.model} · ` : ''}${cfg.rolePrompt || cfg.roleTitle}`;
+    const summaryText = cfg.rolePrompt || cfg.roleTitle;
     metaLine.textContent = summaryText;
     metaLine.title = summaryText;
 
@@ -277,7 +333,7 @@ function renderAgents() {
     actions.appendChild(resetBtn);
 
     sessionRow.append(sidSpan, actions);
-    card.append(top, roleRow, metaLine, sessionRow);
+    card.append(top, roleRow, modelRow, metaLine, sessionRow);
     el.agentCards.appendChild(card);
   }
 }
@@ -610,7 +666,8 @@ function openAgentDialog(agentId, forcedPreset) {
   el.agentDefaultCheckbox.checked = Boolean(cfg.isDefault);
 
   el.agentModelDatalist.replaceChildren();
-  for (const modelName of state.modelSuggestions[agentId] || []) {
+  const modelValues = (state.modelCatalog[agentId]?.options || []).map((o) => o.value);
+  for (const modelName of modelValues.length ? modelValues : (state.modelSuggestions[agentId] || [])) {
     const opt = document.createElement('option');
     opt.value = modelName;
     el.agentModelDatalist.appendChild(opt);
@@ -667,6 +724,21 @@ el.rotateRolesBtn.addEventListener('click', async () => {
   state.agentConfigs = data.agentConfigs;
   renderAgents();
   renderMentionChips();
+});
+
+el.refreshModelsBtn.addEventListener('click', async () => {
+  el.refreshModelsBtn.disabled = true;
+  el.refreshModelsBtn.textContent = '刷新中...';
+  try {
+    const data = await api('/api/models?refresh=1');
+    if (data.modelCatalog) {
+      state.modelCatalog = data.modelCatalog;
+      renderAgents();
+    }
+  } finally {
+    el.refreshModelsBtn.disabled = false;
+    el.refreshModelsBtn.textContent = '刷新模型';
+  }
 });
 
 el.newRoomBtn.addEventListener('click', () => void openRoomDialog('create'));
@@ -857,6 +929,9 @@ async function bootstrap() {
   state.defaultBrowseRoot = health.defaultBrowseRoot;
   state.rolePresets = health.rolePresets || [];
   state.modelSuggestions = health.modelSuggestions || { agy: [], codex: [], dsh: [] };
+  if (health.modelCatalog) {
+    state.modelCatalog = health.modelCatalog;
+  }
   el.agentPresetSelect.replaceChildren();
   for (const preset of state.rolePresets) {
     const opt = document.createElement('option');
