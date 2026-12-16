@@ -547,7 +547,6 @@ export function createAppServer(options: AppServerOptions = {}): {
             typeof body.rolePreset === 'string' && validPresets.has(body.rolePreset as RolePresetId)
               ? (body.rolePreset as RolePresetId)
               : undefined;
-          const prevCfg = db.getAgentConfigs(roomId).find((c) => c.agent === agent);
           const agentConfigs = db.updateAgentConfig(roomId, agent, {
             rolePreset,
             roleTitle: body.roleTitle !== undefined ? String(body.roleTitle) : undefined,
@@ -566,10 +565,6 @@ export function createAppServer(options: AppServerOptions = {}): {
           }
           if (body.model !== undefined) {
             parts.push(updated.model ? `模型已切换为 ${updated.model}` : '已恢复本机默认模型');
-            if (agent === 'dsh' && prevCfg && prevCfg.model !== updated.model && db.getSessionId(roomId, 'dsh')) {
-              db.deleteSession(roomId, 'dsh');
-              parts.push('已自动重置 dsh 会话以启用新模型');
-            }
           }
           if (body.isDefault === true) {
             parts.push('已设为默认响应成员');

@@ -303,7 +303,7 @@ test('buildCmdSpec quotes Windows paths with spaces/trailing backslashes and bui
   assert.equal(dshArgs.at(-1), '-');
 });
 
-test('switching dsh model resets existing dsh session while keeping other agents and exposes DeepSeek official catalog', async () => {
+test('switching dsh model preserves existing dsh session for continuity and exposes DeepSeek official catalog', async () => {
   const dir = makeTempDir();
   const app = createAppServer({
     dbPath: join(dir, 'dsh-reset.db'),
@@ -350,7 +350,7 @@ test('switching dsh model resets existing dsh session while keeping other agents
     const patched = (await patchRes.json()) as {
       sessions: Array<{ agent: string; sessionId: string }>;
     };
-    assert.equal(patched.sessions.find((s) => s.agent === 'dsh'), undefined);
+    assert.equal(patched.sessions.find((s) => s.agent === 'dsh')?.sessionId, 'session-old-dsh');
     assert.equal(patched.sessions.find((s) => s.agent === 'codex')?.sessionId, 'thread-keep-codex');
   } finally {
     await new Promise<void>((resolve) => app.server.close(() => resolve()));
