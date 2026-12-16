@@ -155,11 +155,21 @@ function runJsonLinesProcess(
   });
 }
 
-function buildCmdSpec(executable: string, args: string[], cwd: string, stdinText: string): SpawnSpec {
-  if (process.platform === 'win32') {
-    const quoted = [executable, ...args]
-      .map((a) => (/[\s"&|<>^()]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))
-      .join(' ');
+function quoteWinArg(arg: string): string {
+  if (arg.length > 0 && !/[\s"&|<>^()%!]/.test(arg)) return arg;
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1');
+  return `"${escaped}"`;
+}
+
+export function buildCmdSpec(
+  executable: string,
+  args: string[],
+  cwd: string,
+  stdinText: string,
+  platform: NodeJS.Platform = process.platform,
+): SpawnSpec {
+  if (platform === 'win32') {
+    const quoted = [executable, ...args].map(quoteWinArg).join(' ');
     return {
       command: 'cmd.exe',
       args: ['/d', '/s', '/c', `"${quoted}"`],
@@ -169,6 +179,25 @@ function buildCmdSpec(executable: string, args: string[], cwd: string, stdinText
     };
   }
   return { command: executable, args, cwd, stdinText };
+}
+
+export function buildDshArgs(params: {
+  patchPath: string;
+  sessionId: string | null;
+  permissionMode: PermissionMode;
+}): string[] {
+  // Launcher flags (--profile, --patch) must come before app flags (--json,
+  // --session-id, --approval-policy): dsh treats the first unknown token as
+  // the start of the app's arguments.
+  const args = ['--profile', 'headless', '--patch', params.patchPath, '--json'];
+  if (params.sessionId) {
+    args.push('--session-id', params.sessionId);
+  }
+  if (params.permissionMode === 'edit') {
+    args.push('--approval-policy', 'never');
+  }
+  args.push('-');
+  return args;
 }
 
 async function runAgy(
@@ -364,10 +393,6 @@ async function runDsh(
   callbacks: RunnerCallbacks,
 ): Promise<RunnerResult> {
   let tempPatchPath: string | null = null;
-  // Launcher flags (--profile, --patch) must come before app flags (--json,
-  // --session-id, --approval-policy): dsh treats the first unknown token as
-  // the start of the app's arguments.
-  const args = ['--profile', 'headless'];
   const patchLines = [
     '- id: credentials',
     '  disabled: false',
@@ -389,15 +414,11 @@ async function runDsh(
   }
   tempPatchPath = join(tmpdir(), `dsh-model-${randomUUID()}.yml`);
   writeFileSync(tempPatchPath, `${patchLines.join('\n')}\n`, 'utf8');
-  args.push('--patch', tempPatchPath);
-  args.push('--json');
-  if (params.sessionId) {
-    args.push('--session-id', params.sessionId);
-  }
-  if (params.permissionMode === 'edit') {
-    args.push('--approval-policy', 'never');
-  }
-  args.push('-');
+  const args = buildDshArgs({
+    patchPath: tempPatchPath,
+    sessionId: params.sessionId,
+    permissionMode: params.permissionMode,
+  });
 
   let sessionId = params.sessionId;
   let fullText = '';

@@ -191,8 +191,15 @@ function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
 
   let codexDefault = 'CLI 默认';
   const codexOptions: ModelOption[] = [];
+  const codexSeen = new Set<string>();
+  const addCodexOption = (value: string, label: string, group?: string) => {
+    if (codexSeen.has(value)) return;
+    codexSeen.add(value);
+    codexOptions.push({ value, label, group });
+  };
   try {
-    const codexConfigPath = join(homedir(), '.codex', 'config.toml');
+    const codexDir = join(homedir(), '.codex');
+    const codexConfigPath = join(codexDir, 'config.toml');
     if (existsSync(codexConfigPath)) {
       const text = readFileSync(codexConfigPath, 'utf8');
       const modelMatch = text.match(/^\s*model\s*=\s*"([^"]+)"/m);
@@ -201,7 +208,21 @@ function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
         codexDefault = providerMatch ? `${providerMatch[1]}:${modelMatch[1]}` : modelMatch[1];
       }
     }
-    const catalogPath = join(homedir(), '.codex', 'bailian-catalog.json');
+    const officialCachePath = join(codexDir, 'models_cache.json');
+    if (existsSync(officialCachePath)) {
+      const parsed = JSON.parse(readFileSync(officialCachePath, 'utf8')) as {
+        models?: Array<{ slug?: string; id?: string; display_name?: string; name?: string; visibility?: string }>;
+      };
+      for (const m of parsed.models ?? []) {
+        if (m.visibility !== 'list') continue;
+        const slug = m.slug ?? m.id;
+        if (!slug) continue;
+        const display = m.display_name || m.name;
+        const label = display && display !== slug ? `openai · ${display} (${slug})` : `openai · ${slug}`;
+        addCodexOption(`openai:${slug}`, label, 'Codex 官方账号');
+      }
+    }
+    const catalogPath = join(codexDir, 'bailian-catalog.json');
     if (existsSync(catalogPath)) {
       const parsed = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
         models?: Array<{ slug?: string; id?: string }>;
@@ -209,7 +230,7 @@ function detectModelCatalog(): Record<AgentId, AgentModelCatalog> {
       for (const m of parsed.models ?? []) {
         const slug = m.slug ?? m.id;
         if (slug) {
-          codexOptions.push({ value: `bailian:${slug}`, label: `bailian · ${slug}` });
+          addCodexOption(`bailian:${slug}`, `bailian · ${slug}`, 'Bailian');
         }
       }
     }
@@ -526,6 +547,7 @@ export function createAppServer(options: AppServerOptions = {}): {
             typeof body.rolePreset === 'string' && validPresets.has(body.rolePreset as RolePresetId)
               ? (body.rolePreset as RolePresetId)
               : undefined;
+          const prevCfg = db.getAgentConfigs(roomId).find((c) => c.agent === agent);
           const agentConfigs = db.updateAgentConfig(roomId, agent, {
             rolePreset,
             roleTitle: body.roleTitle !== undefined ? String(body.roleTitle) : undefined,
@@ -544,6 +566,10 @@ export function createAppServer(options: AppServerOptions = {}): {
           }
           if (body.model !== undefined) {
             parts.push(updated.model ? `模型已切换为 ${updated.model}` : '已恢复本机默认模型');
+            if (agent === 'dsh' && prevCfg && prevCfg.model !== updated.model && db.getSessionId(roomId, 'dsh')) {
+              db.deleteSession(roomId, 'dsh');
+              parts.push('已自动重置 dsh 会话以启用新模型');
+            }
           }
           if (body.isDefault === true) {
             parts.push('已设为默认响应成员');
@@ -552,7 +578,7 @@ export function createAppServer(options: AppServerOptions = {}): {
             roomId,
             `@${agent} ${parts.join('，') || '配置已更新'}`,
           );
-          sendJson(res, 200, { agentConfigs });
+          sendJson(res, 200, { agentConfigs, sessions: db.getSessions(roomId) });
           return;
         }
 

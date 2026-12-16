@@ -7,6 +7,7 @@ import { ChatDatabase } from '../src/db.ts';
 import { parseMentions } from '../src/mentions.ts';
 import { RoomScheduler } from '../src/scheduler.ts';
 import { createAppServer } from '../src/server.ts';
+import { buildCmdSpec, buildDshArgs } from '../src/runners.ts';
 import type { AgentRunner } from '../src/types.ts';
 
 function makeTempDir(): string {
@@ -268,6 +269,89 @@ test('dynamic role switching, custom prompts, model override, default responder,
     const stateRes = await fetch(`${base}/api/rooms/${room.id}/state`);
     const stateData = (await stateRes.json()) as { messages: Array<{ content: string }> };
     assert.ok(stateData.messages.some((m) => m.content.includes('已恢复本机默认模型')));
+  } finally {
+    await new Promise<void>((resolve) => app.server.close(() => resolve()));
+    app.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildCmdSpec quotes Windows paths with spaces/trailing backslashes and buildDshArgs orders --patch before --json', () => {
+  const spec = buildCmdSpec(
+    'C:\\Program Files\\dsh.cmd',
+    ['--cwd', 'C:\\repo with space\\', '--msg', '100%'],
+    'C:\\repo with space',
+    'hi',
+    'win32',
+  );
+  assert.equal(spec.command, 'cmd.exe');
+  assert.equal(spec.windowsVerbatimArguments, true);
+  assert.equal(
+    spec.args[3],
+    '""C:\\Program Files\\dsh.cmd" --cwd "C:\\repo with space\\\\" --msg "100%""',
+  );
+
+  const dshArgs = buildDshArgs({
+    patchPath: 'C:\\tmp\\patch.yml',
+    sessionId: 'session-abc',
+    permissionMode: 'edit',
+  });
+  assert.ok(dshArgs.indexOf('--patch') > 0);
+  assert.ok(dshArgs.indexOf('--patch') < dshArgs.indexOf('--json'));
+  assert.ok(dshArgs.indexOf('--json') < dshArgs.indexOf('--session-id'));
+  assert.ok(dshArgs.indexOf('--approval-policy') > dshArgs.indexOf('--json'));
+  assert.equal(dshArgs.at(-1), '-');
+});
+
+test('switching dsh model resets existing dsh session while keeping other agents and exposes DeepSeek official catalog', async () => {
+  const dir = makeTempDir();
+  const app = createAppServer({
+    dbPath: join(dir, 'dsh-reset.db'),
+    runner: {
+      async run(params) {
+        return { text: `ok ${params.agent}`, sessionId: `${params.agent}-sess`, usage: null };
+      },
+    },
+  });
+
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const addr = app.server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const healthRes = await fetch(`${base}/api/health`);
+    const health = (await healthRes.json()) as {
+      modelCatalog: {
+        dsh: { options: Array<{ value: string; group?: string }> };
+      };
+    };
+    if (existsSync(join(process.env.USERPROFILE || process.env.HOME || '', '.dsh'))) {
+      assert.ok(health.modelCatalog.dsh.options.some((o) => o.value === 'deepseek-account:deepseek-flash'));
+      assert.ok(health.modelCatalog.dsh.options.some((o) => o.value === 'deepseek-account:deepseek-v4-pro'));
+    }
+
+    const roomRes = await fetch(`${base}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'DSH切模型重置测试', workspacePath: dir }),
+    });
+    const { room } = (await roomRes.json()) as { room: { id: string } };
+
+    app.db.upsertSession(room.id, 'dsh', 'session-old-dsh');
+    app.db.upsertSession(room.id, 'codex', 'thread-keep-codex');
+
+    const patchRes = await fetch(`${base}/api/rooms/${room.id}/agents/dsh`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'deepseek-account:deepseek-v4-pro' }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = (await patchRes.json()) as {
+      sessions: Array<{ agent: string; sessionId: string }>;
+    };
+    assert.equal(patched.sessions.find((s) => s.agent === 'dsh'), undefined);
+    assert.equal(patched.sessions.find((s) => s.agent === 'codex')?.sessionId, 'thread-keep-codex');
   } finally {
     await new Promise<void>((resolve) => app.server.close(() => resolve()));
     app.db.close();
